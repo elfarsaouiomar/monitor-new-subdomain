@@ -36,3 +36,11 @@ def test_list_subdomains(client):
 
     assert response.status_code == 200
     assert isinstance(response.json()["subdomains"], list)
+
+
+def test_metrics_endpoint(client):
+    response = client.get("/metrics")
+
+    assert response.status_code == 200
+    assert "subdomain_monitor_domains" in response.text
+    assert "subdomain_monitor_new_subdomains_total" in response.text

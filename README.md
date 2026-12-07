@@ -1,23 +1,33 @@
+# Monitor New Subdomain
+
 ```
                         ███╗   ███╗███╗   ██╗███████╗
                         ████╗ ████║████╗  ██║██╔════╝
                         ██╔████╔██║██╔██╗ ██║███████╗
                         ██║╚██╔╝██║██║╚██╗██║╚════██║
                         ██║ ╚═╝ ██║██║ ╚████║███████║
-                        ╚═╝     ╚═╝╚═╝  ╚═══╝╚══════╝            
+                        ╚═╝     ╚═╝╚═╝  ╚═══╝╚══════╝
 
-                        # Monitor New Subdomain
-                        # @omarelfarsaoui
-                        # version 2.0.0     
+                        @omarelfarsaoui · version 2.0.1
 ```
-# Professional Subdomain Monitor
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.x-blue.svg)
+[![Tests](https://github.com/elfarsaouiomar/monitor-new-subdomain/actions/workflows/tests.yml/badge.svg)](https://github.com/elfarsaouiomar/monitor-new-subdomain/actions/workflows/tests.yml)
+[![CodeQL](https://github.com/elfarsaouiomar/monitor-new-subdomain/actions/workflows/codeql.yml/badge.svg)](https://github.com/elfarsaouiomar/monitor-new-subdomain/actions/workflows/codeql.yml)
 
 A production-ready subdomain monitoring system with both API and CLI interfaces.
 
+> **Legal:** only monitor domains you own or are authorized to assess.
+
 ## Features
 
-- 🔍 Automatic subdomain discovery from multiple sources (crt.sh, ThreatMiner)
-- 🔔 Real-time notifications (Slack, Telegram)
+- 🔍 Automatic subdomain discovery from multiple sources (crt.sh, CertSpotter; see [Sources](#sources))
+- 🔔 Real-time notifications (Slack, Telegram), batched into one digest per run
+- 🚨 Subdomain takeover detection (dangling CNAMEs and unclaimed-service fingerprints)
+- 🌫️ Wildcard DNS filtering, so `*.example.com` records don't flood your alerts
+- 📈 Prometheus metrics at `/metrics`
+- ✅ Configuration validated at startup (fails fast with a readable error)
 - 🌐 RESTful API with FastAPI
 - 💻 Powerful CLI for automation
 - 📊 MongoDB storage with async operations
@@ -61,7 +71,7 @@ python cli.py --help
 ```bash
 curl -X POST "http://localhost:8000/api/v1/domains" \
   -H "Content-Type: application/json" \
-  -d '{"domain": "example.com", "notify_slack": true}'
+  -d '{"domain": "example.com"}'
 ```
 
 ### List Domains
@@ -131,15 +141,99 @@ DB_HOST=localhost
 DB_PORT=27017
 DB_NAME=subdomain_monitor
 
-# Notifications
-SLACK_WEBHOOK=https://hooks.slack.com/services/YOUR/WEBHOOK/URL
-TELEGRAM_BOT_TOKEN=your_bot_token
-TELEGRAM_CHAT_ID=your_chat_id
+# Notifications (leave empty to disable a channel)
+SLACK_WEBHOOK=https://hooks.slack.com/services/T000/B000/XXXX
+TELEGRAM_BOT_TOKEN=123456:your-real-token
+TELEGRAM_CHAT_ID=123456789
 
 # Monitoring
 MONITOR_INTERVAL_MINUTES=60
 MAX_WORKERS=10
+
+# Analysis of new subdomains
+WILDCARD_FILTER_ENABLED=true
+TAKEOVER_CHECK_ENABLED=true
+TAKEOVER_HTTP_TIMEOUT=5
+
+# Digests
+NOTIFY_MAX_MESSAGE_CHARS=3500   # split longer digests (Telegram limit is 4096)
+NOTIFY_MAX_PER_DOMAIN=50        # new subdomains analyzed per domain and run
+
+# Metrics
+METRICS_ENABLED=true
+
+# Scheduler (see "Scheduled Monitoring")
+ENABLE_SCHEDULER=false
+SCHEDULER_TIMEZONE=UTC
 ```
+
+### Startup validation
+
+Invalid settings stop the app immediately with a list of problems, for example:
+
+```
+Invalid configuration:
+  - SLACK_WEBHOOK: SLACK_WEBHOOK must be an https:// URL
+```
+
+Checked: Slack webhook is `https://`, Telegram token and chat id are set together,
+`.env.example` placeholders are rejected, numeric ranges, resolver IPs and the
+scheduler timezone. A warning is logged if no notification channel is configured.
+
+## Takeover detection
+
+For every new subdomain with a CNAME, the monitor reports a **candidate** when:
+
+- the CNAME target does not exist (`NXDOMAIN`): high severity for known services
+  (AWS S3, GitHub Pages, Heroku, Shopify, Fastly, Bitbucket, Surge, Azure), medium otherwise;
+- a known service answers with its "unclaimed resource" page (fingerprint).
+
+Candidates appear first in the digest. **Always verify manually** before acting.
+The fingerprint list is in `src/services/takeover_service.py` and was written from
+publicly documented error pages of each service; the idea follows the public
+[can-i-take-over-xyz](https://github.com/EdOverflow/can-i-take-over-xyz) research.
+
+The HTTP probe is limited to known services, connects to the already-resolved public IP
+(no second DNS lookup) and never targets private or loopback addresses, because
+subdomains come from public certificate logs and can be attacker-controlled.
+
+## Wildcard DNS filtering
+
+Before alerting, the monitor resolves random labels under the domain. If they resolve,
+new subdomains that return only the same answers are stored but not announced.
+Limitation: wildcards that rotate across many IPs may not be fully detected.
+
+## Notification digests
+
+One run produces one message per channel covering all domains (split into parts
+under `NOTIFY_MAX_MESSAGE_CHARS`), with each subdomain listed once.
+
+## Metrics
+
+`GET /metrics` exposes Prometheus metrics, all prefixed `subdomain_monitor_`:
+`domains`, `subdomains`, `new_subdomains_total`, `takeover_findings_total{service,severity}`,
+`wildcard_filtered_total`, `source_requests_total{source,outcome}`,
+`source_duration_seconds{source}`, `runs_total{outcome}`, `last_run_timestamp_seconds`,
+`notifications_total{channel,outcome}`. Domain names are never used as labels.
+
+The endpoint is unauthenticated: keep it off the public internet or set `METRICS_ENABLED=false`.
+
+## Sources
+
+| Source | API key | Status |
+|--------|---------|--------|
+| [crt.sh](https://crt.sh) | No | ✅ Active |
+| [CertSpotter](https://certspotter.com) | No | ✅ Active |
+| [ThreatMiner](https://www.threatminer.org) | No | ⏸️ Implemented, currently disabled |
+| Sublist3r | No | 📝 Planned |
+| VirusTotal | Yes | 📝 Planned |
+| Facebook CT | Yes | 📝 Planned |
+| Spyse (CertDB) | Yes | 📝 Planned |
+| BufferOver | No | 📝 Planned |
+| ThreatCrowd | No | 📝 Planned |
+| AnubisDB | No | 📝 Planned |
+| Urlscan.io | No | 📝 Planned |
+| SecurityTrails | Yes | 📝 Planned |
 
 ## API Documentation
 
@@ -173,9 +267,12 @@ Visit http://localhost:8000/redoc for ReDoc documentation.
 ## Development
 
 ### Run tests
+Tests need a MongoDB (they use a separate `monitoring_test` database):
 ```bash
+docker-compose up -d mongodb
 pytest tests/ -v
 ```
+CI runs the same suite on every push and pull request (`.github/workflows/tests.yml`).
 
 ### Code formatting
 ```bash
@@ -192,8 +289,10 @@ mypy src/
 
 ### With Docker
 ```bash
-docker-compose -f docker-compose.prod.yml up -d
+docker-compose up -d
 ```
+
+> The API has no built-in authentication. Do not expose it publicly without a reverse proxy or firewall, and never commit your `.env` file.
 
 ### With systemd
 Create `/etc/systemd/system/subdomain-monitor.service`:
@@ -329,7 +428,7 @@ crontab -e
 
 ## License
 
-Do whatever you want with this code.
+Released under the [MIT License](LICENSE).
 
 ## Contributing
 
@@ -344,16 +443,5 @@ Pull requests are welcome!
  * ~~add output file~~
  * ~~add Docker~~
  * Add snyk
- * add more subdomain resources
-    * ~~Certspotter~~
-    * Virustotal
-    * ~~Sublist3r~~
-    * Facebook **
-    * Spyse (CertDB) *
-    * Bufferover
-    * Threatcrowd
-    * Virustotal with apikey **
-    * AnubisDB
-    * Urlscan.io
-    * SecurityTrails **
-    * ~~Threatminer~~
+ * Add API authentication
+ * Re-enable ThreatMiner and add more sources (see [Sources](#sources))
