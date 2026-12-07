@@ -1,8 +1,11 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+
+from src.core import metrics
 
 from src.api.v1.endpoints import domains, monitoring, scheduler
 from src.core.config import settings
@@ -22,6 +25,8 @@ async def lifespan(app: FastAPI):
     """Startup and shutdown events"""
     # Startup
     logger.info("Starting application...")
+    for warning in settings.warnings():
+        logger.warning(warning)
     await repository.connect()
 
     # Start scheduler if enabled
@@ -68,6 +73,18 @@ app.add_middleware(
 app.include_router(domains.router, prefix=settings.API_V1_PREFIX)
 app.include_router(monitoring.router, prefix=settings.API_V1_PREFIX)
 app.include_router(scheduler.router, prefix=settings.API_V1_PREFIX)
+
+
+if settings.METRICS_ENABLED:
+
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics():
+        """Prometheus metrics (unauthenticated: do not expose publicly)"""
+        if repository.collection is not None:
+            stats = await repository.get_stats()
+            metrics.DOMAINS.set(stats.get("total_domains", 0))
+            metrics.SUBDOMAINS.set(stats.get("total_subdomains", 0))
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/")
